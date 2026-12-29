@@ -1,11 +1,13 @@
 """
 Hermes Web UI -- File upload: multipart parser and upload handler.
 """
+import importlib
 import mimetypes
 import os
 import re as _re
 import tempfile
 from pathlib import Path
+from typing import Any
 
 from api.config import MAX_UPLOAD_BYTES, STATE_DIR
 from api.helpers import (
@@ -619,6 +621,29 @@ def _is_no_speech_error(message):
     return _NO_SPEECH_ERROR_RE.match(text) is not None
 
 
+# Agent module that owns speech-to-text, in resolution order. Older Agents ship
+# ``tools.transcription_tools``; the speech-package split renamed it to
+# ``speech.transcription.transcriber`` with the same public surface
+# (``transcribe_audio``, ``_load_stt_config``, ``is_stt_enabled``,
+# ``_get_provider``, the ``_HAS_*`` flags) and only serves the old name through
+# the ``hermes_agent.compat`` finder, which is installed when ``api.config``
+# loads -- not in every process that imports this module (handler tests, helper
+# scripts, or a process where the finder is absent). Import both layouts
+# directly so `/api/transcribe` and its capability probe never depend on that
+# finder.
+_STT_MODULE_NAMES = ("tools.transcription_tools", "speech.transcription.transcriber")
+
+
+def _load_stt_module():
+    """Return the Agent's STT module for either layout, or None when unavailable."""
+    for name in _STT_MODULE_NAMES:
+        try:
+            return importlib.import_module(name)
+        except ImportError:
+            continue
+    return None
+
+
 def handle_transcribe(handler):
     import traceback as _tb
     temp_path = None
@@ -637,9 +662,9 @@ def handle_transcribe(handler):
         with tempfile.NamedTemporaryFile(prefix='webui-stt-', suffix=suffix, delete=False) as tmp:
             temp_path = tmp.name
             tmp.write(file_bytes)
-        try:
-            from tools.transcription_tools import transcribe_audio
-        except ImportError:
+        stt = _load_stt_module()
+        transcribe_audio: Any = getattr(stt, 'transcribe_audio', None)
+        if not callable(transcribe_audio):
             return j(handler, {'error': 'Speech-to-text is unavailable on this server'}, status=503)
         result = transcribe_audio(temp_path)
         if not result.get('success'):
@@ -814,9 +839,8 @@ def _stt_provider_capability_from_module(stt):
 
 def _stt_provider_capability():
     """Return (available, provider) for a cheap server-side STT capability probe."""
-    try:
-        import tools.transcription_tools as stt
-    except ImportError:
+    stt = _load_stt_module()
+    if stt is None:
         return False, "none"
     return _stt_provider_capability_from_module(stt)
 

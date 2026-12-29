@@ -63,6 +63,18 @@ def _install_fake_transcription_tools(monkeypatch, fake_mod):
         monkeypatch.setattr(tools_pkg, "transcription_tools", fake_mod, raising=False)
 
 
+def _install_fake_speech_transcription(monkeypatch, fake_mod):
+    """Expose only the post-split layout: ``speech.transcription.transcriber``."""
+    monkeypatch.setitem(sys.modules, "tools.transcription_tools", None)
+    speech_pkg = types.ModuleType("speech")
+    speech_pkg.__path__ = []
+    transcription_pkg = types.ModuleType("speech.transcription")
+    transcription_pkg.__path__ = []
+    monkeypatch.setitem(sys.modules, "speech", speech_pkg)
+    monkeypatch.setitem(sys.modules, "speech.transcription", transcription_pkg)
+    monkeypatch.setitem(sys.modules, "speech.transcription.transcriber", fake_mod)
+
+
 def test_handle_transcribe_requires_file_field():
     body, content_type = _multipart_body(fields={"note": "missing file"})
     handler = _FakeHandler(body, content_type)
@@ -301,3 +313,61 @@ def test_handle_transcribe_capability_reports_named_command_provider(monkeypatch
 
     assert available is True
     assert provider == "elevenlabs-gemini"
+
+
+# ── speech-package layout (Agent after the transcription_tools split) ────────
+
+
+def test_handle_transcribe_uses_speech_package_layout(monkeypatch):
+    """Agents that moved STT to ``speech.transcription.transcriber`` transcribe too.
+
+    The moved module serves the old ``tools.transcription_tools`` name only via
+    the ``hermes_agent.compat`` finder; without that finder installed the import
+    failed and the composer showed "Speech-to-text is unavailable on this
+    server".
+    """
+    fake_mod = types.ModuleType("speech.transcription.transcriber")
+    fake_mod.transcribe_audio = lambda path: {"success": True, "transcript": "hola desde el paquete speech"}
+    _install_fake_speech_transcription(monkeypatch, fake_mod)
+
+    body, content_type = _multipart_body(
+        files={"file": ("voice.webm", b"RIFFfakeaudio", "audio/webm")}
+    )
+    handler = _FakeHandler(body, content_type)
+    handle_transcribe(handler)
+
+    assert handler.status == 200
+    assert handler.payload() == {"ok": True, "transcript": "hola desde el paquete speech"}
+
+
+def test_handle_transcribe_reports_unavailable_when_no_stt_module(monkeypatch):
+    monkeypatch.setitem(sys.modules, "tools.transcription_tools", None)
+    monkeypatch.setitem(sys.modules, "speech.transcription.transcriber", None)
+
+    body, content_type = _multipart_body(
+        files={"file": ("voice.webm", b"RIFFfakeaudio", "audio/webm")}
+    )
+    handler = _FakeHandler(body, content_type)
+    handle_transcribe(handler)
+
+    assert handler.status == 503
+    assert handler.payload()["error"] == "Speech-to-text is unavailable on this server"
+
+
+def test_stt_provider_capability_uses_speech_package_layout(monkeypatch):
+    fake_mod = types.ModuleType("speech.transcription.transcriber")
+    fake_mod.__dict__.update(
+        {
+            "_load_stt_config": lambda: {"provider": "local"},
+            "is_stt_enabled": lambda cfg=None: True,
+            "_HAS_FASTER_WHISPER": True,
+            "_HAS_OPENAI": False,
+            "_HAS_MISTRAL": False,
+        }
+    )
+    _install_fake_speech_transcription(monkeypatch, fake_mod)
+
+    available, provider = upload._stt_provider_capability()
+
+    assert available is True
+    assert provider == "local"
