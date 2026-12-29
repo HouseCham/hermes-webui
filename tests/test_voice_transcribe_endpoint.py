@@ -354,6 +354,73 @@ def test_handle_transcribe_reports_unavailable_when_no_stt_module(monkeypatch):
     assert handler.payload()["error"] == "Speech-to-text is unavailable on this server"
 
 
+def test_stt_provider_capability_reports_lazy_local_install_provider(monkeypatch):
+    """faster-whisper shipped out of `[all]`; `_action_provider` still says local.
+
+    Agents on main lazy-install the local Whisper backend on first use. The
+    passive probe must report it available (and never install it itself) or the
+    composer falls back off server STT.
+    """
+    fake_mod = types.ModuleType("speech.transcription.transcriber")
+    fake_mod.__dict__.update(
+        {
+            "_load_stt_config": lambda: {},
+            "is_stt_enabled": lambda cfg=None: True,
+            "_HAS_FASTER_WHISPER": False,
+            "_HAS_OPENAI": False,
+            "_HAS_MISTRAL": False,
+            "_get_provider": lambda cfg: "none",
+            "_action_provider": lambda cfg: "local",
+        }
+    )
+
+    available, provider = _stt_provider_capability_from_module(fake_mod)
+
+    assert available is True
+    assert provider == "local"
+
+
+def test_stt_provider_capability_action_provider_none_falls_back(monkeypatch):
+    fake_mod = types.ModuleType("speech.transcription.transcriber")
+    fake_mod.__dict__.update(
+        {
+            "_load_stt_config": lambda: {},
+            "is_stt_enabled": lambda cfg=None: True,
+            "_HAS_FASTER_WHISPER": False,
+            "_HAS_OPENAI": False,
+            "_HAS_MISTRAL": False,
+            "_action_provider": lambda cfg: "none",
+        }
+    )
+
+    available, provider = _stt_provider_capability_from_module(fake_mod)
+
+    assert available is False
+    assert provider == "none"
+
+
+def test_stt_provider_capability_action_provider_error_falls_back():
+    def _boom(cfg):
+        raise RuntimeError("resolver blew up")
+
+    fake_mod = types.ModuleType("speech.transcription.transcriber")
+    fake_mod.__dict__.update(
+        {
+            "_load_stt_config": lambda: {},
+            "is_stt_enabled": lambda cfg=None: True,
+            "_HAS_FASTER_WHISPER": True,
+            "_HAS_OPENAI": False,
+            "_HAS_MISTRAL": False,
+            "_action_provider": _boom,
+        }
+    )
+
+    available, provider = _stt_provider_capability_from_module(fake_mod)
+
+    assert available is True
+    assert provider == "local"
+
+
 def test_stt_provider_capability_uses_speech_package_layout(monkeypatch):
     fake_mod = types.ModuleType("speech.transcription.transcriber")
     fake_mod.__dict__.update(

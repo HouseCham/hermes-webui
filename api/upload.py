@@ -702,6 +702,23 @@ def _stt_provider_capability_from_module(stt):
         if callable(is_enabled) and not is_enabled(stt_config):
             return False, "none"
 
+        # Agent main keeps faster-whisper (and other opt-in STT backends) out of
+        # `[all]` and lazy-installs them on first use. `_get_provider()` answers
+        # "none" for an uninstalled backend by design, but `_action_provider()`
+        # is the agent's own resolver for what a transcription will run — it
+        # includes Local Whisper while it waits on that on-demand install and
+        # never installs anything itself. Prefer it so the mic stays on server
+        # STT (and the first note triggers the install) instead of the probe
+        # reporting unavailable.
+        action_provider = getattr(stt, "_action_provider", None)
+        if callable(action_provider):
+            try:
+                provider = str(action_provider(stt_config) or "none")
+            except Exception:
+                provider = "none"
+            if provider not in ("", "none"):
+                return True, provider
+
         # Some tests and future agent releases expose the provider decision as a
         # single helper. Use it when the lower-level capability flags are not
         # available. The current agent module exposes the flags below, so the
