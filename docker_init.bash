@@ -549,6 +549,17 @@ _venv_helper=/app/scripts/docker_venv_python.py
 # being produced falls back to that plain install, exactly as before.
 install_staged_agent() {
   _isa_src="$1"
+  # Local voice notes need the agent's `stt-whisper` extra (faster-whisper), which
+  # the agent deliberately keeps out of `[all]` so PM installs it on first use.
+  # Inside this container that lazy sync is refused: the WebUI runs on a plain
+  # venv, which PM does not take for the install's dependency environment
+  # ("this process is not running from the install's dependency environment"),
+  # so local Whisper could never be set up. Ask for the extra up front, with
+  # whatever pins the agent's own pyproject declares, when the agent has it.
+  _isa_extras="all"
+  if grep -q '^stt-whisper[[:space:]]*=[[:space:]]*\[' "$_isa_src/pyproject.toml" 2>/dev/null; then
+    _isa_extras="all,stt-whisper"
+  fi
   _isa_overrides=""
   if [ -f "$_venv_helper" ] && [ -f "$_isa_src/pyproject.toml" ]; then
     # TMPDIR first; then the stage's parent (/app, already written to here), for
@@ -571,12 +582,12 @@ install_staged_agent() {
   if [ -n "$_isa_overrides" ]; then
     echo "-- Applying hermes-agent's [tool.uv] override-dependencies ($(grep -c . "$_isa_overrides") entries)"
     _isa_rc=0
-    uv pip install -e "$_isa_src[all]" --overrides "$_isa_overrides" \
+    uv pip install -e "$_isa_src[$_isa_extras]" --overrides "$_isa_overrides" \
       --trusted-host pypi.org --trusted-host files.pythonhosted.org || _isa_rc=$?
     rm -f "$_isa_overrides"
     return "$_isa_rc"
   fi
-  uv pip install -e "$_isa_src[all]" --trusted-host pypi.org --trusted-host files.pythonhosted.org
+  uv pip install -e "$_isa_src[$_isa_extras]" --trusted-host pypi.org --trusted-host files.pythonhosted.org
 }
 
 # Install WebUI's requirements and the staged agent into $VIRTUAL_ENV. Returns

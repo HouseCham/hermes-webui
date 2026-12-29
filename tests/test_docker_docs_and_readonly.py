@@ -195,7 +195,7 @@ def test_docker_init_stages_agent_source_for_writable_install():
     # parameter is bound to "$_stage_src" by its only caller (pinned below).
     install_lines = [
         line for line in src.splitlines()
-        if "uv pip install" in line and "[all]" in line
+        if "uv pip install" in line and ("[all]" in line or "[$_isa_extras]" in line)
     ]
     assert install_lines, "expected an `uv pip install ...[all]` line in docker_init.bash"
     for line in install_lines:
@@ -206,7 +206,7 @@ def test_docker_init_stages_agent_source_for_writable_install():
             "Use the writable $_stage_src path instead. "
             f"Offending line: {line!r}"
         )
-        assert "_stage_src" in line or '"$_isa_src[all]"' in line, (
+        assert "_stage_src" in line or '"$_isa_src[all]"' in line or '"$_isa_src[$_isa_extras]"' in line, (
             "the `uv pip install ...[all]` line must use the staged writable "
             f"path. Offending line: {line!r}"
         )
@@ -363,7 +363,7 @@ def test_docker_init_uses_editable_install():
 
     install_lines = [
         line for line in src.splitlines()
-        if "uv pip install" in line and "[all]" in line
+        if "uv pip install" in line and ("[all]" in line or "[$_isa_extras]" in line)
     ]
     assert install_lines, "expected a `uv pip install ...[all]` line in docker_init.bash"
     for line in install_lines:
@@ -427,4 +427,30 @@ def test_docker_init_retains_staged_source_after_editable_install():
                     "source; deleting it breaks imports at runtime. "
                     f"Offending line: {stripped!r}"
                 )
+
+
+def test_docker_init_installs_stt_whisper_extra_when_agent_declares_it():
+    """Local voice notes: the agent keeps faster-whisper out of `[all]` (lazy PM
+    install on first use), and PM refuses that sync inside the WebUI container
+    ("this process is not running from the install's dependency environment").
+    The init script must ask for the agent's `stt-whisper` extra at install
+    time, gated on the agent's pyproject so older agents without it still boot,
+    and the install must use that computed extras list.
+    """
+    src = (REPO / "docker_init.bash").read_text(encoding="utf-8")
+
+    # Gate on the agent's own pyproject (older agents lack the extra).
+    assert "grep -q '^stt-whisper[[:space:]]*=[[:space:]]*\\[' \"$_isa_src/pyproject.toml\"" in src, (
+        "docker_init.bash must gate the stt-whisper extra on the staged pyproject.toml"
+    )
+    assert '_isa_extras="all,stt-whisper"' in src, (
+        "docker_init.bash must add stt-whisper to the install extras when the agent declares it"
+    )
+    # Both install paths (with and without uv overrides) must use the computed extras.
+    install_lines = [line for line in src.splitlines() if "uv pip install -e" in line]
+    assert install_lines
+    for line in install_lines:
+        assert '[$_isa_extras]' in line, (
+            f"the staged-agent install must use \"$_isa_src[$_isa_extras]\". Offending line: {line!r}"
+        )
 
